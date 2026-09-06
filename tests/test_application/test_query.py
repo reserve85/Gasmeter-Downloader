@@ -100,16 +100,42 @@ def test_previous_year_overlay(fake_repo, gas_repo, logger):
 
 
 def test_trendline_present_when_requested(fake_repo, gas_repo, logger):
-    _seed(fake_repo)
+    _seed_year(fake_repo, "2026-01-01")  # +2 m³/day for Jan 2..5
+    # previous year has a full daily series covering the continuation window
+    from datetime import timedelta
+
+    for offset in range(6):
+        fake_repo.save_import(
+            date(2025, 1, 5) + timedelta(days=offset), Decimal(100 + offset * 5)
+        )
     use_case = _use_case(fake_repo, gas_repo, logger)
     dashboard = use_case.run(
         QueryRequest(
-            start=date(2026, 1, 1), end=date(2026, 1, 3), with_trendline=True
+            start=date(2026, 1, 1), end=date(2026, 1, 10), with_trendline=True
         )
     )
     assert dashboard.trendline is not None
-    # fitted range + projection
-    assert len(dashboard.trendline.series.points) > 3
+    series = dashboard.trendline.series.points
+    # ONLY the continuation days AFTER the current data (Jan 6..10 = 2025)
+    assert len(series) == 5
+    assert [p.day for p in series] == [
+        date(2026, 1, 6),
+        date(2026, 1, 7),
+        date(2026, 1, 8),
+        date(2026, 1, 9),
+        date(2026, 1, 10),
+    ]
+    assert [p.volume_m3 for p in series] == [Decimal("5")] * 5
+
+
+def test_trendline_omitted_without_previous_year_data(fake_repo, gas_repo, logger):
+    _seed_year(fake_repo, "2026-01-01")
+    use_case = _use_case(fake_repo, gas_repo, logger)
+    dashboard = use_case.run(
+        QueryRequest(start=date(2026, 1, 1), end=date(2026, 1, 10), with_trendline=True)
+    )
+    # no previous-year data for the future window -> nothing to continue with
+    assert dashboard.trendline is None
 
 
 def test_kpi_latest_and_interpolated_count(fake_repo, gas_repo, logger):
@@ -159,7 +185,8 @@ def test_year_projection_in_kpi(fake_repo, gas_repo, logger):
     # remaining 360 days -> 8 + 720 = 728
     assert kpi.year_consumed == Decimal("8")
     assert kpi.year_projection == Decimal("728")
-    assert kpi.projection_basis == "current-year"
+    # no previous-year data -> previous basis equals the current basis
+    assert kpi.year_projection_previous == Decimal("728")
     assert kpi.projection_year == 2026
 
 
@@ -171,13 +198,13 @@ def test_year_projection_falls_back_without_previous_data(fake_repo, gas_repo, l
             start=date(2026, 1, 1),
             end=date(2026, 12, 31),
             with_year_projection=True,
-            project_by_previous_year=True,
         )
     )
-    # no previous-year data exists -> projection basis defaults to the current year
+    # no previous-year data exists -> both projections fall back to the current year
     assert dashboard.kpi.projection_year == 2026
     assert dashboard.kpi.year_consumed == Decimal("8")
-    assert dashboard.kpi.projection_basis == "current-year"
+    assert dashboard.kpi.year_projection == Decimal("728")
+    assert dashboard.kpi.year_projection_previous == Decimal("728")
 
 
 def test_year_projection_with_real_previous_data(fake_repo, gas_repo, logger):
@@ -195,13 +222,13 @@ def test_year_projection_with_real_previous_data(fake_repo, gas_repo, logger):
             start=date(2026, 1, 1),
             end=date(2026, 12, 31),
             with_year_projection=True,
-            project_by_previous_year=True,
         )
     )
     kpi = dashboard.kpi
-    assert kpi.projection_basis == "previous-year"
-    # prev daily avg = 5/day -> 8 + 5 * 360 = 1808
-    assert kpi.year_projection == Decimal("1808")
+    # based on current year: 8 + 2 * 360 = 728
+    assert kpi.year_projection == Decimal("728")
+    # based on previous year: 8 + 5 * 360 = 1808 (prev daily avg = 5/day)
+    assert kpi.year_projection_previous == Decimal("1808")
 
 
 def test_kwh_uses_the_interval_specific_factor(fake_repo, gas_repo, logger):

@@ -12,9 +12,7 @@ from app.domain.aggregation import (
     build_trendline,
     compute_kpis,
     consumption_series,
-    linear_regression,
     previous_year_buckets,
-    project_trend,
     year_projection,
 )
 from app.domain.conversion import energy_kwh
@@ -136,36 +134,6 @@ def test_build_meter_series():
     assert kwh[1].display_value == energy_kwh(Decimal("102"), Decimal("11.342"), Decimal("0.9589"))
 
 
-def test_linear_regression_perfect_line():
-    points = [_p(f"2026-01-0{i}", str(2 * i)) for i in range(1, 6)]
-    slope, intercept, r2 = linear_regression(points, ViewUnit.M3)
-    assert slope > Decimal("1.9")
-    assert abs(r2 - 1) < Decimal("0.001")
-
-
-def test_linear_regression_degenerate():
-    assert linear_regression([], ViewUnit.M3) == (Decimal("0"), Decimal("0"), Decimal("0"))
-    assert linear_regression([_p("2026-01-01", "1")], ViewUnit.M3) == (Decimal("0"), Decimal("0"), Decimal("0"))
-
-
-def test_project_trend():
-    points = project_trend(Decimal("0.5"), Decimal("10"), date(2026, 1, 3), horizon_days=3, unit=ViewUnit.M3)
-    assert len(points) == 3
-    assert points[0].day == date(2026, 1, 4)
-    assert points[-1].day == date(2026, 1, 6)
-
-
-def test_build_trendline_none_for_single_point():
-    assert build_trendline([_p("2026-01-01", "1")], ViewUnit.M3) is None
-
-
-def test_build_trendline_has_forecast():
-    points = [_p(f"2026-01-{i:02d}", str(i)) for i in range(1, 8)]
-    trend = build_trendline(points, ViewUnit.M3, horizon_days=5)
-    assert trend is not None
-    assert len(trend.series.points) == 7 + 5
-
-
 def _daily_range(start: date, end: date, volume_m3: str) -> list[ConsumptionPoint]:
     points: list[ConsumptionPoint] = []
     from datetime import timedelta
@@ -175,6 +143,25 @@ def _daily_range(start: date, end: date, volume_m3: str) -> list[ConsumptionPoin
         points.append(_p(day.isoformat(), volume_m3))
         day += timedelta(days=1)
     return points
+
+
+def test_build_trendline_none_without_continuation():
+    assert build_trendline([], [], date(2026, 1, 31), ViewUnit.M3) is None
+    current = _daily_range(date(2026, 1, 1), date(2026, 1, 10), "1")
+    prev = _daily_range(date(2025, 1, 1), date(2025, 1, 10), "2")
+    # previous year has no data for Jan 11..20 -> nothing to continue with
+    assert build_trendline(current, prev, date(2026, 1, 20), ViewUnit.M3) is None
+
+
+def test_build_trendline_appends_previous_year():
+    current = _daily_range(date(2026, 1, 1), date(2026, 1, 7), "1")
+    prev = _daily_range(date(2025, 1, 1), date(2025, 1, 12), "2")
+    trend = build_trendline(current, prev, date(2026, 1, 12), ViewUnit.M3)
+    assert trend is not None
+    # ONLY the continuation days after the current data (Jan 8..12 from 2025)
+    assert len(trend.series.points) == 5
+    assert trend.series.points[0].day == date(2026, 1, 8)
+    assert [p.volume_m3 for p in trend.series.points] == [Decimal("2")] * 5
 
 
 def test_year_projection_full_year_no_remainder():
@@ -205,6 +192,21 @@ def test_year_projection_previous_year_basis():
     )
     assert basis == "previous-year"
     assert projection == Decimal("549")  # 181 + 184 * 2
+
+
+def test_year_projection_previous_year_uses_daily_remainder():
+    """Remaining days use the previous year's *actual* daily values, not an
+    elapsed-window average (July..December 2025 = 3/day, not 2/day)."""
+    current = _daily_range(date(2026, 1, 1), date(2026, 6, 30), "1")
+    previous = _daily_range(date(2025, 1, 1), date(2025, 6, 30), "2") + _daily_range(
+        date(2025, 7, 1), date(2025, 12, 31), "3"
+    )
+    consumed, projection, basis = year_projection(
+        current, date(2026, 6, 30), ViewUnit.M3, 2026,
+        use_previous_year=True, previous_daily=previous,
+    )
+    assert basis == "previous-year"
+    assert projection == Decimal("733")  # 181 + 184 * 3 (per-day values)
 
 
 def test_year_projection_falls_back_to_current_basis():

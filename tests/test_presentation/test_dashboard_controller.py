@@ -122,7 +122,9 @@ def test_charts_projection_always_enabled_for_charts_scope(qapp, fake_repo, gas_
     controller.set_charts_years(2025, 2026)
     dashboard = emitted[-1]
     assert dashboard.kpi.projection_year == 2026
-    assert dashboard.kpi.projection_basis in ("current-year", "previous-year", "")
+    # both projections are always attached (current-year + previous-year basis)
+    assert dashboard.kpi.year_projection >= 0
+    assert dashboard.kpi.year_projection_previous >= 0
 
 
 def test_set_unit_emits_both_scopes(qapp, fake_repo, gas_repo):

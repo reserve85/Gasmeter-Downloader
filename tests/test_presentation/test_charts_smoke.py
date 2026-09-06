@@ -52,12 +52,22 @@ def _seed(fake_repo):
     fake_repo.save_import(date(2025, 1, 3), Decimal("83"))
 
 
-def _dashboard(fake_repo, gas_repo, logger):
+def _seed_prev_continuation(fake_repo):
+    """Previous-year daily readings through mid-January for trend continuation."""
+    from datetime import timedelta
+
+    for offset in range(12):
+        fake_repo.save_import(
+            date(2025, 1, 4) + timedelta(days=offset), Decimal(86 + offset)
+        )
+
+
+def _dashboard(fake_repo, gas_repo, logger, end=None):
     use_case = GetDashboardUseCase(fake_repo, gas_repo, FakeSettings(), logger)
     return use_case.run(
         QueryRequest(
             start=date(2026, 1, 1),
-            end=date(2026, 1, 3),
+            end=end or date(2026, 1, 3),
             unit=ViewUnit.M3,
             include_previous_year=True,
             with_trendline=True,
@@ -112,14 +122,21 @@ def test_charts_tab_switch_aggregation_unit(qapp, fake_repo, gas_repo):
 
 def test_charts_tab_toggles_trend_and_projection(qapp, fake_repo, gas_repo):
     _seed(fake_repo)
-    dashboard = _dashboard(fake_repo, gas_repo, RecordingLogger())
+    _seed_prev_continuation(fake_repo)
+    dashboard = _dashboard(fake_repo, gas_repo, RecordingLogger(), end=date(2026, 1, 15))
     tab = ChartsTab(Translator("en"), dark=False)
     tab.set_dashboard(dashboard)
 
     tab._trend.setChecked(True)  # noqa: SLF001
-    tab._proj_prev.setChecked(True)  # noqa: SLF001
     tab._render()  # noqa: SLF001
     assert dashboard.trendline is not None
+
+    # the red previous-year overlay appears on ALL three diagrams
+    meter_lines = [ln for ln in tab._meter_view.axes.lines if isinstance(ln, Line2D)]  # noqa: SLF001
+    assert len(meter_lines) == 2  # green current + red previous-year continuation
+    usage_lines = [ln for ln in tab._usage_view.axes.lines if isinstance(ln, Line2D)]  # noqa: SLF001
+    assert len(usage_lines) == 2
+    assert len(tab._monthly_view.axes.patches) >= 2  # green Jan bar + red Jan bar (stacked)
 
 
 def test_charts_tab_theme_change(qapp, fake_repo, gas_repo):
@@ -194,7 +211,7 @@ def test_charts_apply_language_translates_controls(qapp, fake_repo, gas_repo):
     tr.set_language("de")
     tab.apply_language()
     assert tab._agg.itemText(tab._agg.findData(Aggregation.DAILY)) == "Täglich"  # noqa: SLF001
-    assert tab._trend.text() == "Trend"  # noqa: SLF001
+    assert tab._trend.text() == "Trendlinie des Vorjahres"  # noqa: SLF001
     # selection preserved
     preset_index = tab._preset.findData("all")  # noqa: SLF001
     tab._preset.setCurrentIndex(preset_index)  # noqa: SLF001

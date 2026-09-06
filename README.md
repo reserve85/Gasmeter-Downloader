@@ -4,8 +4,8 @@ A Windows desktop application (PyQt6 + Matplotlib) that automatically downloads
 daily gas-meter logfiles from an **AI-on-the-Edge** device, stores every reading
 in a local SQLite database (the single source of truth), interpolates missing
 days, supports manual correction and restore, archives logfiles forever, and
-visualizes consumption (kWh/m³, year-over-year comparison, trendlines with
-forward projection).
+visualizes consumption (kWh/m³, year-over-year comparison, a "Trend line of
+Previous Year" overlay that continues the current line with last year's usage).
 
 - Native Windows light/dark theme (follows the OS live) or forced via the
   **Theme** toolbar button (**Automatic / Dark / Light**)
@@ -38,11 +38,16 @@ forward projection).
   linearly (no maximum gap length). Gaps at the start or end of the data are
   left alone. Interpolation re-runs after every data mutation and is idempotent.
 - **Statistics & charts (rendered by Matplotlib)** — KPI overview (with unit
-  suffixes plus *year-so-far* and *year-end projection*, optionally based on the
-  previous year). Every diagram is a Matplotlib figure: a cumulative meter line
+  suffixes plus *year-so-far* and *year-end projection* — always shown both
+  based on the current year and based on the previous year). Every diagram is a
+  Matplotlib figure: a cumulative meter line
   (every point visible, hover/click shows the date / meter / usage info bubble
   and highlights the point or bar), daily/weekly/monthly usage **line charts**
-  with points + an OLS trend overlay, and a monthly column chart (x axis
+  with points + an opt-in **"Trend line of Previous Year"** overlay that
+  continues the line with the previous year's actual usage for the rest of the
+  selected range (red, only after the current data — also drawn on the meter
+  line and as red bars on the monthly block diagram), and a monthly column
+  chart (x axis
   `MM/YYYY`, integer values inside the bars, never `1,8E+03`). Hover info stays
   visible until the mouse moves away; a click shows the same info. Every card
   can be opened **big in a modal window** (double-click, "Show in big").

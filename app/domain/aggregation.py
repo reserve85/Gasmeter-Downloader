@@ -1,4 +1,4 @@
-"""Daily/weekly/monthly consumption buckets, YoY pairing, OLS trendline + projection.
+"""Daily/weekly/monthly consumption buckets, YoY pairing, previous-year trend continuation + year projection.
 
 All functions are pure: they accept plain lists and return plain data. Logging
 is the responsibility of the application layer.
@@ -23,11 +23,6 @@ from app.domain.entities import (
 )
 
 _QUANTUM = Decimal("0.001")
-_DEFAULT_TREND_HORIZON = 30  # days
-
-# Approximate fallback factor for trend projections so both fields stay filled;
-# the fitted line is drawn in the selected unit.
-_FALLBACK_FACTOR = Decimal("10.868")  # ~ default_calorific * default_z
 
 
 def _q(value: Decimal) -> Decimal:
@@ -199,86 +194,40 @@ def build_meter_series(
     return series
 
 
-def linear_regression(points: list[ConsumptionPoint], unit: ViewUnit) -> tuple[Decimal, Decimal, Decimal]:
-    """OLS slope, intercept, R² over daily consumption in the selected unit.
-
-    Returns (0, 0, 0) for degenerate input (no / single point / zero variance).
-    """
-    xs = [p.day.toordinal() for p in points]
-    ys = [float(point_value(p, unit)) for p in points]
-    n = len(xs)
-    if n < 2:
-        return Decimal("0"), Decimal("0"), Decimal("0")
-    sx = sum(xs)
-    sy = sum(ys)
-    sxx = sum(x * x for x in xs)
-    sxy = sum(x * y for x, y in zip(xs, ys))
-    syy = sum(y * y for y in ys)
-    denom = n * sxx - sx * sx
-    if denom == 0:
-        return Decimal("0"), Decimal("0"), Decimal("0")
-    slope = (n * sxy - sx * sy) / denom
-    intercept = (sy - slope * sx) / n
-    resid = n * syy - sy * sy
-    if resid == 0:
-        r2 = Decimal("0")
-    else:
-        corr_num = n * sxy - sx * sy
-        r2 = Decimal((corr_num * corr_num) / (denom * resid))
-    return Decimal(f"{slope:.6f}"), Decimal(f"{intercept:.6f}"), r2
-
-
-def _forecast_point(day: date, value: Decimal, unit: ViewUnit) -> ConsumptionPoint:
-    if unit == ViewUnit.KWH:
-        return ConsumptionPoint(day=day, volume_m3=_q(value / _FALLBACK_FACTOR), energy_kwh=_q(value))
-    return ConsumptionPoint(day=day, volume_m3=_q(value), energy_kwh=_q(value * _FALLBACK_FACTOR))
-
-
-def project_trend(
-    slope: Decimal,
-    intercept: Decimal,
-    last_day: date,
-    horizon_days: int = _DEFAULT_TREND_HORIZON,
-    unit: ViewUnit = ViewUnit.M3,
-) -> list[ConsumptionPoint]:
-    """Per-day projection extended ``horizon_days`` beyond the data (exclusive).
-
-    The OLS intercept is anchored at ordinal day 0, so the projection continues
-    the fitted line from ``last_day``'s ordinal, not from zero.
-    """
-    base_ordinal = last_day.toordinal()
-    points: list[ConsumptionPoint] = []
-    for offset in range(1, horizon_days + 1):
-        day = last_day + timedelta(days=offset)
-        value = slope * Decimal(base_ordinal + offset) + intercept
-        points.append(_forecast_point(day, value, unit))
-    return points
-
-
 def build_trendline(
     daily: list[ConsumptionPoint],
+    prev_daily: list[ConsumptionPoint] | None,
+    end: date,
     unit: ViewUnit,
-    horizon_days: int = _DEFAULT_TREND_HORIZON,
 ) -> Trendline | None:
-    """OLS trendline over daily consumption plus a forward projection."""
-    if len(daily) < 2:
+    """Previous-year continuation for the days AFTER the last measurement.
+
+    The returned series contains ONLY the days after the current data ends
+    (up to ``end``); each day's value is the previous year's consumption for
+    the same calendar day. It is drawn as a separate red overlay that starts
+    where the current line stops ("added, not merged"). Days without
+    previous-year data are skipped; ``None`` when there is nothing to
+    continue with.
+    """
+    if not daily:
         return None
-    slope, intercept, r2 = linear_regression(daily, unit)
-    fitted = [
-        ConsumptionPoint(
-            day=p.day,
-            volume_m3=_q(slope * Decimal(p.day.toordinal()) + intercept),
-            energy_kwh=_q(slope * Decimal(p.day.toordinal()) + intercept),
-        )
-        for p in daily
-    ]
-    forecast = project_trend(slope, intercept, daily[-1].day, horizon_days, unit)
-    series = fitted + forecast
+    last_day = max(p.day for p in daily)
+    if last_day >= end:
+        return None
+    prev_by_day = {p.day: p for p in (prev_daily or [])}
+    series: list[ConsumptionPoint] = []
+    day = last_day + timedelta(days=1)
+    while day <= end:
+        prev = prev_by_day.get(_year_shift(day, -1))
+        if prev is not None:
+            series.append(
+                ConsumptionPoint(day=day, volume_m3=prev.volume_m3, energy_kwh=prev.energy_kwh)
+            )
+        day += timedelta(days=1)
+    if not series:
+        return None
     return Trendline(
-        slope=slope,
-        intercept=intercept,
-        r2=r2,
-        series=DataSeries(name="trend", unit=unit, points=series),
+        series=DataSeries(name="previous_year_trend", unit=unit, points=series),
     )
 
 
@@ -301,12 +250,15 @@ def year_projection(
     """Year consumption plus a full-year estimate (incl. the projected remainder).
 
     Consumption is summed from Jan 1 of ``projection_year`` up to
-    ``min(today, Dec 31)``. The remainder is extrapolated from the average
-    consumption per data day of the elapsed window:
+    ``min(today, Dec 31)``. The remainder is extrapolated as follows:
 
-    - ``basis="current-year"`` uses the current window's own average;
-    - ``basis="previous-year"`` uses the previous year's same-window average
-      when ``use_previous_year`` is set and such data exists.
+    - ``basis="current-year"`` — current consumption divided by the number of
+      elapsed data days, multiplied by the days of the year
+      (``consumed + average × remaining_days``);
+    - ``basis="previous-year"`` — every remaining day is filled with the
+      previous year's consumption for the same day-of-year when such data
+      exists; remaining days without previous-year data use that year's
+      average over the same elapsed window ("Project via previous year").
 
     Returns ``(year_consumed, year_projection, basis)``; an empty or future
     window yields ``(0, Decimal("0"), "")``.
@@ -325,13 +277,35 @@ def year_projection(
     remaining_days = max(0, (year_end - elapsed_end).days)
 
     if use_previous_year and previous_daily:
+        # Use the previous year's *actual* daily consumption for each missing
+        # day of the current year; days without previous-year data fall back
+        # to the previous year's average over the same elapsed window.
+        prev_by_day = {p.day: point_value(p, unit) for p in previous_daily}
         prev_start = _year_shift(year_start, -1)
         prev_end = _year_shift(elapsed_end, -1)
         prev_window = [p for p in previous_daily if prev_start <= p.day <= prev_end]
-        if prev_window:
-            prev_total = sum((point_value(p, unit) for p in prev_window), Decimal("0"))
-            avg = prev_total / Decimal(len(prev_window))
-            remainder = _q(avg * Decimal(remaining_days))
+        prev_avg = (
+            sum((point_value(p, unit) for p in prev_window), Decimal("0"))
+            / Decimal(len(prev_window))
+            if prev_window
+            else None
+        )
+
+        remainder = Decimal("0")
+        missing_days = 0
+        day = elapsed_end + timedelta(days=1)
+        while day <= year_end:
+            prev_value = prev_by_day.get(_year_shift(day, -1))
+            if prev_value is not None:
+                remainder += prev_value
+            else:
+                missing_days += 1
+            day += timedelta(days=1)
+
+        if prev_avg is not None:
+            remainder += prev_avg * Decimal(missing_days)
+            return _q(consumed), _q(consumed + remainder), "previous-year"
+        if remainder:
             return _q(consumed), _q(consumed + remainder), "previous-year"
 
     avg = consumed / Decimal(len(in_window))

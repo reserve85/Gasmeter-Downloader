@@ -136,10 +136,7 @@ class DataSeries:
 
 @dataclass(frozen=True, slots=True)
 class Trendline:
-    slope: Decimal
-    intercept: Decimal
-    r2: Decimal
-    series: DataSeries  # fitted line over the selected range
+    series: DataSeries  # current consumption line + previous-year continuation
 
 
 @dataclass(frozen=True, slots=True)
@@ -158,8 +155,8 @@ class KpiSummary:
     interpolated_days_in_range: int
     latest_meter_value: Decimal | None
     year_consumed: Decimal = Decimal("0")  # consumption since Jan 1 (selected unit)
-    year_projection: Decimal = Decimal("0")  # full-year estimate incl. remainder (selected unit)
-    projection_basis: str = ""  # "" | "current-year" | "previous-year"
+    year_projection: Decimal = Decimal("0")  # year-end estimate via the current year's avg
+    year_projection_previous: Decimal = Decimal("0")  # via the previous year (fallback: same as current)
     projection_year: int = 0  # year being projected
 
 

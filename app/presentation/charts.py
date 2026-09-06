@@ -96,13 +96,15 @@ def _usage_targets(points, meter_by_day: dict, unit: ViewUnit, tr: Translator) -
 
 
 # -- chart builders (each returns a fresh MplRender) -------------------------------
-def _meter_chart_builder(points, daily, dark: bool, tr: Translator):
+def _meter_chart_builder(points, daily, dark: bool, tr: Translator, unit: ViewUnit = ViewUnit.M3, trend_points: list | None = None):
     """Cumulative meter line starting at 0 - no dashed overlay.
 
     The absolute meter value differs per range by offset; the line is
     normalized so it starts at 0 and counts up by the daily consumption
     (exactly like the per-year comparison). The tooltip still shows the
-    absolute meter value of that day.
+    absolute meter value of that day. When ``trend_points`` (previous-year
+    continuation) is given, a red dashed line continues the meter from its
+    last value by adding each continuation day's usage.
     """
     daily_by_day = {p.day: p for p in daily}
     base = float(points[0].display_value) if points else 0.0
@@ -110,7 +112,8 @@ def _meter_chart_builder(points, daily, dark: bool, tr: Translator):
 
     def build() -> MplRender:
         def draw(ax) -> None:
-            _add_datetime_axes(ax, [p.day for p in points], fmt="%Y-%m", dark=dark)
+            axis_days = [p.day for p in points] + [p.day for p in (trend_points or [])]
+            _add_datetime_axes(ax, axis_days, fmt="%Y-%m", dark=dark)
             if not points:
                 return
             ax.plot(
@@ -122,6 +125,20 @@ def _meter_chart_builder(points, daily, dark: bool, tr: Translator):
                 linewidth=1.5,
                 label=tr.t("charts.meter.title"),
             )
+            if trend_points:
+                acc = float(points[-1].display_value) - base
+                ys: list[float] = []
+                for point in trend_points:
+                    acc += float(point_value(point, unit))
+                    ys.append(acc)
+                ax.plot(
+                    [_date2num(p.day) for p in trend_points],
+                    ys,
+                    color=_TREND_COLOR,
+                    linestyle="--",
+                    linewidth=1.2,
+                    label=tr.t("charts.trend"),
+                )
             ax.legend(loc="best", fontsize=8, frameon=False, labelcolor=_TEXT_COLOR[dark])
 
         return MplRender(draw=draw, targets=targets, x_tol=x_tol, y_tol=y_tol)
@@ -132,8 +149,9 @@ def _meter_chart_builder(points, daily, dark: bool, tr: Translator):
 def _usage_chart_builder(dashboard: Dashboard, agg: Aggregation, trend_on: bool, dark: bool, tr: Translator):
     """Daily/weekly/monthly usage as a line chart with points.
 
-    The previous-year overlay lives in the dedicated comparison tab; the trend
-    line stays an opt-in dashed overlay.
+    When the trend overlay is on, a red dashed line continues the green line
+    with the previous year's daily usage for the days after the current data
+    ("added, not merged").
     """
     unit = dashboard.unit
     points = dashboard.consumption.get(agg, [])
@@ -174,34 +192,73 @@ def _usage_chart_builder(dashboard: Dashboard, agg: Aggregation, trend_on: bool,
     return build
 
 
-def _monthly_chart_builder(dashboard: Dashboard, dark: bool, tr: Translator):
-    """Monthly block diagram - x axis MM/YYYY with integer value labels."""
+def _monthly_chart_builder(dashboard: Dashboard, dark: bool, tr: Translator, trend_points: list | None = None):
+    """Monthly block diagram - x axis MM/YYYY with integer value labels.
+
+    When ``trend_points`` (previous-year continuation) is given, a red bar is
+    added per month: for the current (still running) month the red bar is
+    stacked on top of the green bar, for later months it stands alone.
+    """
     unit = dashboard.unit
     monthly = dashboard.consumption.get(Aggregation.MONTHLY, [])
-    labels = [p.day.strftime("%m/%Y") for p in monthly]
-    values = [float(point_value(point, unit)) for point in monthly]
-    y_tol = _bar_tolerances(values)
+    green_by_month = {p.day: p for p in monthly}
+    red_by_month: dict[date, Decimal] = {}
+    for point in trend_points or []:
+        anchor = point.day.replace(day=1)
+        red_by_month[anchor] = red_by_month.get(anchor, Decimal("0")) + point_value(point, unit)
+    anchors = sorted(set(green_by_month) | set(red_by_month))
+    labels = [anchor.strftime("%m/%Y") for anchor in anchors]
+
+    def _green_value(anchor: date) -> float:
+        point = green_by_month.get(anchor)
+        return float(point_value(point, unit)) if point else 0.0
+
+    green_values = [_green_value(anchor) for anchor in anchors]
+    red_values = [float(red_by_month.get(anchor, Decimal("0"))) for anchor in anchors]
+    combined = [g + r for g, r in zip(green_values, red_values)]
+    y_tol = _bar_tolerances(combined)
     targets = [
         _HoverTarget(
             float(index),
-            values[index],
-            _tooltip_text(point.day, Decimal("0"), point.volume_m3, point.energy_kwh, tr, monthly=True),
+            green_values[index],
+            _tooltip_text(
+                anchor, Decimal("0"),
+                green_by_month[anchor].volume_m3,
+                green_by_month[anchor].energy_kwh,
+                tr,
+                monthly=True,
+            ),
         )
-        for index, point in enumerate(monthly)
+        for index, anchor in enumerate(anchors)
+        if anchor in green_by_month
     ]
 
     def build() -> MplRender:
         def draw(ax) -> None:
             _style_axes(ax, dark)
-            if not monthly:
+            if not anchors:
                 return
-            xs = list(range(len(monthly)))
-            bars = ax.bar(xs, values, width=0.8, color=_SERIES_COLOR, edgecolor="none")
+            xs = list(range(len(anchors)))
+            green_bars = ax.bar(xs, green_values, width=0.8, color=_SERIES_COLOR, edgecolor="none", label=tr.t("charts.usage.title"))
+            red_bars = None
+            if any(red_values):
+                red_bars = ax.bar(
+                    xs,
+                    red_values,
+                    bottom=green_values,
+                    width=0.8,
+                    color=_TREND_COLOR,
+                    edgecolor="none",
+                    label=tr.t("charts.trend"),
+                )
             ax.set_xticks(xs)
             ax.set_xticklabels(labels, fontsize=8)
-            ax.set_xlim(-0.5, len(monthly) - 0.5)
+            ax.set_xlim(-0.5, len(anchors) - 0.5)
             ax.margins(y=0.15)
-            _bar_value_labels(ax, bars, unit.value, dark, tr)
+            if any(green_values):
+                _bar_value_labels(ax, green_bars, unit.value, dark, tr)
+            if red_bars is not None:
+                ax.legend(loc="best", fontsize=8, frameon=False, labelcolor=_TEXT_COLOR[dark])
 
         return MplRender(draw=draw, targets=targets, x_tol=0.5, y_tol=y_tol, bar_hit=True)
 
@@ -287,12 +344,6 @@ class KpiCard(QWidget):
             label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
             return label
 
-        basis = ""
-        if kpi.projection_basis == "previous-year":
-            basis = f" ({tr.t('charts.projection.basis_prev')})"
-        elif kpi.projection_basis == "current-year":
-            basis = f" ({tr.t('charts.projection.basis_current')})"
-
         max_day_text = (
             tr.format_date(kpi.max_day.day) + " · " + tr.format_number(point_value(kpi.max_day, dashboard.unit)) + f" {unit}"
             if kpi.max_day
@@ -305,8 +356,20 @@ class KpiCard(QWidget):
             (tr.t("charts.kpi.interpolated"), str(kpi.interpolated_days_in_range)),
             (tr.t("charts.kpi.latest"), f"{tr.format_number(kpi.latest_meter_value)} {unit}"),
             (tr.t("charts.kpi.year_consumed"), f"{tr.format_number(kpi.year_consumed)} {unit}"),
-            (tr.t("charts.kpi.projection"), f"{tr.format_number(kpi.year_projection)} {unit}{basis}"),
         ]
+        if kpi.projection_year:
+            entries.append(
+                (
+                    f"{tr.t('charts.kpi.projection')} ({tr.t('charts.projection.basis_current')})",
+                    f"{tr.format_number(kpi.year_projection)} {unit}",
+                )
+            )
+            entries.append(
+                (
+                    f"{tr.t('charts.kpi.projection')} ({tr.t('charts.projection.basis_prev')})",
+                    f"{tr.format_number(kpi.year_projection_previous)} {unit}",
+                )
+            )
         while self._grid.count():
             item = self._grid.takeAt(0)
             if item.widget():
@@ -396,7 +459,6 @@ class ChartsTab(QWidget):
         for unit, label in self._units.items():
             self._unit.addItem(label, unit)
         self._trend = QCheckBox(self._tr.t("charts.trend"))
-        self._proj_prev = QCheckBox(self._tr.t("charts.projection_prev"))
 
         self._year_from_label = QLabel(self._tr.t("charts.year_from"))
         self._year_to_label = QLabel(self._tr.t("charts.year_to"))
@@ -408,7 +470,6 @@ class ChartsTab(QWidget):
         row.addWidget(self._agg)
         row.addWidget(self._unit)
         row.addWidget(self._trend)
-        row.addWidget(self._proj_prev)
         row.addStretch(1)
 
         self._preset.currentIndexChanged.connect(self._on_preset)
@@ -417,7 +478,6 @@ class ChartsTab(QWidget):
         self._agg.currentIndexChanged.connect(self._on_agg)
         self._unit.currentIndexChanged.connect(self._on_unit)
         self._trend.toggled.connect(self._on_trend)
-        self._proj_prev.toggled.connect(self._on_proj_prev)
         return row
 
 
@@ -480,7 +540,6 @@ class ChartsTab(QWidget):
         self._year_to_label.setText(self._tr.t("charts.year_to"))
         self._empty_label.setText(self._tr.t("charts.empty"))
         self._trend.setText(self._tr.t("charts.trend"))
-        self._proj_prev.setText(self._tr.t("charts.projection_prev"))
         self._repopulate_preset_combo()
         self._repopulate_combo(self._agg, self._aggregations)
         self._repopulate_combo(self._unit, self._units)
@@ -561,13 +620,6 @@ class ChartsTab(QWidget):
         else:
             self._render()
 
-    def _on_proj_prev(self, checked: bool) -> None:
-        controller = self._controller_or_none()
-        if controller is not None:
-            controller.set_project_by_previous_year(checked)
-        else:
-            self._render()
-
     # -- rendering --------------------------------------------------------------------
     def _render(self) -> None:
         dashboard = self._dashboard
@@ -604,9 +656,23 @@ class ChartsTab(QWidget):
     def _render_kpis(self, dashboard: Dashboard) -> None:
         self._kpi_card.render(dashboard)
 
+    def _trend_points(self) -> list | None:
+        """Previous-year continuation points when the trend overlay is enabled."""
+        if (
+            self._trend.isChecked()
+            and self._dashboard is not None
+            and self._dashboard.trendline is not None
+        ):
+            return self._dashboard.trendline.series.points
+        return None
+
     def _render_meter(self, dashboard: Dashboard) -> None:
         daily = dashboard.consumption.get(Aggregation.DAILY, [])
-        builder = _meter_chart_builder(dashboard.meter_series, daily, self._dark, self._tr)
+        trend_points = self._trend_points()
+        builder = _meter_chart_builder(
+            dashboard.meter_series, daily, self._dark, self._tr,
+            unit=dashboard.unit, trend_points=trend_points,
+        )
         unit = dashboard.unit.value
         self._meter_card.set_chart(builder, title=f"{self._tr.t('charts.meter.title')} ({unit})")
 
@@ -622,6 +688,8 @@ class ChartsTab(QWidget):
         )
 
     def _render_monthly(self, dashboard: Dashboard) -> None:
-        builder = _monthly_chart_builder(dashboard, self._dark, self._tr)
+        builder = _monthly_chart_builder(
+            dashboard, self._dark, self._tr, trend_points=self._trend_points()
+        )
         unit = dashboard.unit.value
         self._monthly_card.set_chart(builder, title=f"{self._tr.t('charts.monthly.title')} ({unit})")

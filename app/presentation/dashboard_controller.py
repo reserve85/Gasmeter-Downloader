@@ -48,7 +48,6 @@ class DashboardController(QObject):
         self._aggregation = Aggregation.DAILY
         self._include_previous_year = False
         self._with_trendline = False
-        self._project_by_previous_year = False
 
         #: table scope (explicit range OR rolling preset)
         self._table_start: date | None = None
@@ -98,11 +97,6 @@ class DashboardController(QObject):
 
     def set_trendline(self, enabled: bool) -> None:
         self._with_trendline = enabled
-        self.refresh()
-
-    def set_project_by_previous_year(self, enabled: bool) -> None:
-        """Use the previous year's daily averages for the year projection."""
-        self._project_by_previous_year = enabled
         self.refresh()
 
     # -- table scope ----------------------------------------------------------
@@ -177,7 +171,6 @@ class DashboardController(QObject):
                 include_previous_year=False,
                 with_trendline=False,
                 with_year_projection=False,
-                project_by_previous_year=False,
             ),
         )
         self._emit(
@@ -190,7 +183,6 @@ class DashboardController(QObject):
                 include_previous_year=self._include_previous_year,
                 with_trendline=self._with_trendline,
                 with_year_projection=True,
-                project_by_previous_year=self._project_by_previous_year,
             ),
         )
 
