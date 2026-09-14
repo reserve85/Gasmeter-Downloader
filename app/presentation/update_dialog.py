@@ -9,6 +9,7 @@ from PyQt6.QtWidgets import (
     QDialog,
     QHBoxLayout,
     QLabel,
+    QMessageBox,
     QProgressDialog,
     QPushButton,
     QTextEdit,
@@ -106,3 +107,11 @@ class UpdateDialog(QDialog):
             return
         self._status.setText(self._tr.t("update.restarted"))
         self._apply_button.setEnabled(False)
+        QMessageBox.information(
+            self,
+            self._tr.t("update.title"),
+            self._tr.t("update.close_to_finish"),
+        )
+        # The detached helper swaps in the new exe as soon as the process
+        # exits; close the app so the update completes.
+        QApplication.quit()

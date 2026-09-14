@@ -1,6 +1,6 @@
-"""Adapter tests: thin delegation to the shared github_updater package (v1.2.0).
+"""Adapter tests: thin delegation to the shared github_updater package (v1.2.2).
 
-The adapter must map the typed v1.2.0 API (``UpdateCheckResult.as_dict()``,
+The adapter must map the typed v1.2.2 API (``UpdateCheckResult.as_dict()``,
 ``DownloadResult.path``, raising ``UpdateError``) back onto the app's
 ``UpdatePort`` contract and guard the exe swap in dev mode.
 """
