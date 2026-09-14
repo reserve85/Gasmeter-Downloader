@@ -186,26 +186,76 @@ def test_trigger_startup_update_check_starts_worker(qapp, fake_repo, gas_repo):
     worker.start.assert_called_once()
 
 
+def test_window_title_shows_version(qapp, fake_repo, gas_repo):
+    _seed(fake_repo)
+    window = MainWindow(_services(fake_repo, gas_repo))
+    assert window.windowTitle() == "Gasmeter Downloader v0.0.0-test"
+
+
 def test_startup_update_quiet_when_up_to_date(qapp, fake_repo, gas_repo):
     _seed(fake_repo)
     window = MainWindow(_services(fake_repo, gas_repo))
-    with mock.patch("app.presentation.main_window.UpdateDialog") as dialog:
+    with mock.patch("app.presentation.main_window.QMessageBox.question") as question:
         window._on_startup_update_result(  # noqa: SLF001
             {"has_update": False, "latest_version": "", "download_url": "", "release_notes": "", "error": ""}
         )
-    dialog.assert_not_called()
+    question.assert_not_called()
 
 
-def test_startup_update_opens_dialog_when_available(qapp, fake_repo, gas_repo):
+def test_startup_update_offers_install_when_available(qapp, fake_repo, gas_repo):
     _seed(fake_repo)
-    services = _services(fake_repo, gas_repo)
-    window = MainWindow(services)
-    with mock.patch("app.presentation.main_window.UpdateDialog") as dialog:
+    window = MainWindow(_services(fake_repo, gas_repo))
+    with (
+        mock.patch(
+            "app.presentation.main_window.QMessageBox.question",
+            return_value=QMessageBox.StandardButton.Yes,
+        ) as question,
+        mock.patch.object(window, "_start_update_download") as start,
+    ):
         window._on_startup_update_result(  # noqa: SLF001
             {"has_update": True, "latest_version": "9.9.9", "download_url": "http://x/a.exe", "release_notes": "x", "error": ""}
         )
-    dialog.assert_called_once()
-    dialog.return_value.exec.assert_called_once()
+    question.assert_called_once()
+    args, _kwargs = question.call_args
+    assert args[1] == "Update Available"
+    assert "New version available: v9.9.9" in args[2]
+    assert "Current: v0.0.0-test" in args[2]
+    start.assert_called_once_with("http://x/a.exe")
+
+
+def test_startup_update_declines_download(qapp, fake_repo, gas_repo):
+    _seed(fake_repo)
+    window = MainWindow(_services(fake_repo, gas_repo))
+    with (
+        mock.patch(
+            "app.presentation.main_window.QMessageBox.question",
+            return_value=QMessageBox.StandardButton.No,
+        ),
+        mock.patch.object(window, "_start_update_download") as start,
+    ):
+        window._on_startup_update_result(  # noqa: SLF001
+            {"has_update": True, "latest_version": "9.9.9", "download_url": "http://x/a.exe", "release_notes": "x", "error": ""}
+        )
+    start.assert_not_called()
+
+
+def test_startup_update_popup_uses_app_language(qapp, fake_repo, gas_repo):
+    _seed(fake_repo)
+    services = _services(fake_repo, gas_repo)
+    services.tr = Translator("de")
+    window = MainWindow(services)
+    with mock.patch(
+        "app.presentation.main_window.QMessageBox.question",
+        return_value=QMessageBox.StandardButton.No,
+    ) as question:
+        window._on_startup_update_result(  # noqa: SLF001
+            {"has_update": True, "latest_version": "9.9.9", "download_url": "http://x/a.exe", "release_notes": "x", "error": ""}
+        )
+    args, _kwargs = question.call_args
+    assert args[1] == "Update verfügbar"
+    assert "Neue Version verfügbar: v9.9.9" in args[2]
+    assert "Aktuelle Version: v0.0.0-test" in args[2]
+    assert "Herunterladen und installieren?" in args[2]
 
 
 def test_theme_button_mode_applies(qapp, fake_repo, gas_repo):

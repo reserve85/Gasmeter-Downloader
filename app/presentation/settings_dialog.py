@@ -46,7 +46,6 @@ class SettingsDialog(QDialog):
         parent=None,
         theme_mode: str = "auto",
         on_import_archive=None,
-        on_check_updates=None,
     ):
         super().__init__(parent)
         self._tr = tr
@@ -95,17 +94,12 @@ class SettingsDialog(QDialog):
         root.addWidget(device_group)
 
         # -- actions (folders/update, moved from the toolbar) ---------------------
-        if on_import_archive is not None or on_check_updates is not None:
+        if on_import_archive is not None:
             actions_group = QGroupBox(tr.t("settings.actions_title"), self)
             actions_layout = QVBoxLayout(actions_group)
-            if on_import_archive is not None:
-                import_button = QPushButton(tr.t("menu.import_archive"))
-                import_button.clicked.connect(on_import_archive)
-                actions_layout.addWidget(import_button)
-            if on_check_updates is not None:
-                update_button = QPushButton(tr.t("menu.check_updates"))
-                update_button.clicked.connect(on_check_updates)
-                actions_layout.addWidget(update_button)
+            import_button = QPushButton(tr.t("menu.import_archive"))
+            import_button.clicked.connect(on_import_archive)
+            actions_layout.addWidget(import_button)
             root.addWidget(actions_group)
 
         # -- storage ------------------------------------------------------------

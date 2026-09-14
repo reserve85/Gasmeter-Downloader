@@ -34,7 +34,6 @@ from app.presentation.manual_edit_dialog import ManualEditDialog
 from app.presentation.meter_table import MeterTableView
 from app.presentation.settings_dialog import SettingsDialog
 from app.presentation.table_model import MeterTableModel
-from app.presentation.update_dialog import UpdateDialog
 from app.presentation.workers import SyncWorker, UpdateCheckWorker
 
 _TABLE_PRESET_KEYS = (
@@ -53,7 +52,7 @@ class MainWindow(QMainWindow):
         self._tr = services.tr
         self._logger = services.logger
 
-        self.setWindowTitle(self._tr.t("app.title"))
+        self.setWindowTitle(f"{self._tr.t('app.title')} v{self._svc.version}")
         self.resize(
             int(services.settings.get("window.width", 1100)),
             int(services.settings.get("window.height", 720)),
@@ -315,14 +314,66 @@ class MainWindow(QMainWindow):
             return
         version = result.get("latest_version", "")
         self._logger.log(LogCategory.UPDATE, LogLevel.INFO, f"Startup update check: update available ({version})")
-        dialog = UpdateDialog(
-            self._tr,
-            self._svc.version,
-            lambda: result,  # already fetched - avoid a second network round-trip
-            self._svc.apply_update_use_case.run,
+        reply = QMessageBox.question(
             self,
+            self._tr.t("update.available_title"),
+            f"{self._tr.t('update.available_new', version=version)}\n"
+            f"{self._tr.t('update.available_current', version=self._svc.version)}\n\n"
+            f"{self._tr.t('update.download_ask')}",
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            QMessageBox.StandardButton.Yes,
         )
-        dialog.exec()
+        if reply == QMessageBox.StandardButton.Yes:
+            self._start_update_download(result.get("download_url", ""))
+
+    def _start_update_download(self, url: str, token: str = "") -> None:
+        """Download and apply an update (same flow as the other two projects)."""
+        from PyQt6.QtCore import QCoreApplication
+        from PyQt6.QtWidgets import QApplication, QMessageBox, QProgressDialog
+
+        progress = QProgressDialog("Downloading update...", "Cancel", 0, 100, self)
+        progress.setWindowTitle("Updating")
+        progress.setCancelButton(None)
+        progress.setMinimumDuration(0)
+        progress.setValue(0)
+        progress.show()
+        QCoreApplication.processEvents()
+
+        def on_progress(downloaded: int, total: int) -> None:
+            if total > 0:
+                pct = int(downloaded * 100 / total)
+                progress.setValue(pct)
+                progress.setLabelText(f"Downloading update... {pct}%")
+                QCoreApplication.processEvents()
+
+        try:
+            applied = self._svc.apply_update_use_case.run(url, token, on_progress)
+        except Exception as exc:  # noqa: BLE001
+            progress.close()
+            QMessageBox.warning(
+                self,
+                "Update Failed",
+                f"Could not apply the update:\n\n{exc}\n\nYour current version is still intact.",
+            )
+            return
+        progress.setValue(100)
+        progress.close()
+
+        if applied:
+            QMessageBox.information(
+                self,
+                "Update Complete",
+                "Update installed successfully.\n\n"
+                "To complete the update, you need to open the app again.\n"
+                "Click OK to close the app.",
+            )
+            QApplication.quit()
+        else:
+            QMessageBox.warning(
+                self,
+                "Update Failed",
+                "Could not apply update. Please download manually from GitHub.",
+            )
 
     def _start_sync(self, fn) -> None:
         self.statusBar().showMessage(self._tr.t("status.syncing"))
@@ -341,7 +392,6 @@ class MainWindow(QMainWindow):
             self,
             theme_mode=str(settings_dict.get("theme.mode", "auto")),
             on_import_archive=self._import_archive,
-            on_check_updates=self._check_updates,
         )
         if not dialog.exec():
             return
@@ -413,23 +463,6 @@ class MainWindow(QMainWindow):
 
             self._svc.archiver.set_archive_dir(Path(str(archive)))
 
-    def _check_updates(self) -> None:
-        self.statusBar().showMessage(self._tr.t("status.updating"))
-        worker = UpdateCheckWorker(self._svc.check_updates_use_case.run, self)
-        worker.finished_result.connect(self._on_update_result)
-        worker.failed.connect(lambda error: self.statusBar().showMessage(error))
-        worker.start()
-
-    def _on_update_result(self, result: dict) -> None:
-        dialog = UpdateDialog(
-            self._tr,
-            self._svc.version,
-            lambda: result,
-            self._svc.apply_update_use_case.run,
-            self,
-        )
-        dialog.exec()
-
     def _change_language(self, language: str) -> None:
         if language == "auto":
             from app.main import _windows_primary_language
@@ -443,7 +476,7 @@ class MainWindow(QMainWindow):
 
     def _retranslate_ui(self) -> None:
         """Re-translate all static widget labels (AJAX language switch)."""
-        self.setWindowTitle(self._tr.t("app.title"))
+        self.setWindowTitle(f"{self._tr.t('app.title')} v{self._svc.version}")
         self._tabs.setTabText(0, self._tr.t("main.tab.table"))
         self._tabs.setTabText(1, self._tr.t("main.tab.charts"))
         self._tabs.setTabText(2, self._tr.t("main.tab.compare"))

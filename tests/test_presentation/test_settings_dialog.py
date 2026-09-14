@@ -127,7 +127,6 @@ def test_actions_buttons_only_with_callbacks(qapp):
         {"device.ip": "192.168.10.65"},
         _make_intervals(),
         on_import_archive=lambda: calls.append("import"),
-        on_check_updates=lambda: calls.append("update"),
     )
     layout = dialog.layout()
     texts = []
@@ -138,6 +137,8 @@ def test_actions_buttons_only_with_callbacks(qapp):
             text = widget.text() if hasattr(widget, "text") else ""
             texts.append(title or text)
     assert "Actions" in texts
+    # no manual update check - updates are auto-check-only on startup
+    assert "Check for updates" not in texts
 
     no_cb = SettingsDialog(_TR, {"device.ip": "192.168.10.65"}, _make_intervals())
     group_titles = []
