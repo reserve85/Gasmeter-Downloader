@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import threading
+import time
 from datetime import date
 from decimal import Decimal
 from pathlib import Path
@@ -15,6 +17,7 @@ from app.application.use_cases.query import GetDashboardUseCase
 from app.application.use_cases.restore import RestoreValueUseCase
 from app.application.use_cases.settings import SettingsUseCase
 from app.infrastructure.logging.app_logger import AppLogger
+from app.infrastructure.updating.update_service import UpdateService
 from app.presentation.dashboard_controller import DashboardController
 from app.presentation.i18n import Translator
 from app.presentation.main_window import MainWindow
@@ -70,8 +73,7 @@ def _services(fake_repo, gas_repo):
         gas_parameters_use_case=SimpleNamespace(list=lambda: [], upsert=lambda r: None, delete=lambda a, b: None),
         manual_edit_use_case=SimpleNamespace(run=lambda r: None),
         restore_use_case=RestoreValueUseCase(fake_repo, logger),
-        check_updates_use_case=SimpleNamespace(run=lambda: {}),
-        apply_update_use_case=SimpleNamespace(run=lambda url, token="", progress=None: False),
+        update_service=UpdateService(),
     )
 
 
@@ -176,86 +178,44 @@ def test_trigger_startup_sync_starts_worker(qapp, fake_repo, gas_repo):
     start.assert_called_once()
 
 
-def test_trigger_startup_update_check_starts_worker(qapp, fake_repo, gas_repo):
+def test_running_sync_blocks_an_update_restart(qapp, fake_repo, gas_repo):
     _seed(fake_repo)
     window = MainWindow(_services(fake_repo, gas_repo))
-    worker = mock.Mock()
-    with mock.patch("app.presentation.main_window.UpdateCheckWorker", return_value=worker) as cls:
-        window.trigger_startup_update_check()  # noqa: SLF001
-    cls.assert_called_once()
-    worker.start.assert_called_once()
+    assert not window._is_busy()  # noqa: SLF001
+    release = threading.Event()
+    result = SimpleNamespace(downloaded=[], missing_on_device=[], failed=[])
+    window._start_sync(lambda: release.wait(5) and result)  # noqa: SLF001
+    assert window._is_busy()  # noqa: SLF001
+    release.set()
+    deadline = time.monotonic() + 5
+    while window._is_busy() and time.monotonic() < deadline:  # noqa: SLF001
+        qapp.processEvents()
+        time.sleep(0.005)
+    assert not window._is_busy()  # noqa: SLF001
+
+
+def test_updater_reports_to_status_bar_and_log(qapp, fake_repo, gas_repo):
+    _seed(fake_repo)
+    services = _services(fake_repo, gas_repo)
+    window = MainWindow(services)
+    with mock.patch.object(services.logger, "log") as log:
+        window.updater.status_changed.emit("Downloading update v9.9.9... 5%")
+        window.updater.logged.emit("Updated to v9.9.9")
+    assert window.statusBar().currentMessage() == "Downloading update v9.9.9... 5%"
+    assert log.call_args.args[2] == "Updated to v9.9.9"
+
+
+def test_updater_uses_the_app_language(qapp, fake_repo, gas_repo):
+    _seed(fake_repo)
+    window = MainWindow(_services(fake_repo, gas_repo))
+    window._tr.set_language("de")  # noqa: SLF001
+    assert window.updater._text("updated", version="9.9.9") == "Auf v9.9.9 aktualisiert"  # noqa: SLF001
 
 
 def test_window_title_shows_version(qapp, fake_repo, gas_repo):
     _seed(fake_repo)
     window = MainWindow(_services(fake_repo, gas_repo))
     assert window.windowTitle() == "Gasmeter Downloader v0.0.0-test"
-
-
-def test_startup_update_quiet_when_up_to_date(qapp, fake_repo, gas_repo):
-    _seed(fake_repo)
-    window = MainWindow(_services(fake_repo, gas_repo))
-    with mock.patch("app.presentation.main_window.QMessageBox.question") as question:
-        window._on_startup_update_result(  # noqa: SLF001
-            {"has_update": False, "latest_version": "", "download_url": "", "release_notes": "", "error": ""}
-        )
-    question.assert_not_called()
-
-
-def test_startup_update_offers_install_when_available(qapp, fake_repo, gas_repo):
-    _seed(fake_repo)
-    window = MainWindow(_services(fake_repo, gas_repo))
-    with (
-        mock.patch(
-            "app.presentation.main_window.QMessageBox.question",
-            return_value=QMessageBox.StandardButton.Yes,
-        ) as question,
-        mock.patch.object(window, "_start_update_download") as start,
-    ):
-        window._on_startup_update_result(  # noqa: SLF001
-            {"has_update": True, "latest_version": "9.9.9", "download_url": "http://x/a.exe", "release_notes": "x", "error": ""}
-        )
-    question.assert_called_once()
-    args, _kwargs = question.call_args
-    assert args[1] == "Update Available"
-    assert "New version available: v9.9.9" in args[2]
-    assert "Current: v0.0.0-test" in args[2]
-    start.assert_called_once_with("http://x/a.exe")
-
-
-def test_startup_update_declines_download(qapp, fake_repo, gas_repo):
-    _seed(fake_repo)
-    window = MainWindow(_services(fake_repo, gas_repo))
-    with (
-        mock.patch(
-            "app.presentation.main_window.QMessageBox.question",
-            return_value=QMessageBox.StandardButton.No,
-        ),
-        mock.patch.object(window, "_start_update_download") as start,
-    ):
-        window._on_startup_update_result(  # noqa: SLF001
-            {"has_update": True, "latest_version": "9.9.9", "download_url": "http://x/a.exe", "release_notes": "x", "error": ""}
-        )
-    start.assert_not_called()
-
-
-def test_startup_update_popup_uses_app_language(qapp, fake_repo, gas_repo):
-    _seed(fake_repo)
-    services = _services(fake_repo, gas_repo)
-    services.tr = Translator("de")
-    window = MainWindow(services)
-    with mock.patch(
-        "app.presentation.main_window.QMessageBox.question",
-        return_value=QMessageBox.StandardButton.No,
-    ) as question:
-        window._on_startup_update_result(  # noqa: SLF001
-            {"has_update": True, "latest_version": "9.9.9", "download_url": "http://x/a.exe", "release_notes": "x", "error": ""}
-        )
-    args, _kwargs = question.call_args
-    assert args[1] == "Update verfügbar"
-    assert "Neue Version verfügbar: v9.9.9" in args[2]
-    assert "Aktuelle Version: v0.0.0-test" in args[2]
-    assert "Herunterladen und installieren?" in args[2]
 
 
 def test_theme_button_mode_applies(qapp, fake_repo, gas_repo):

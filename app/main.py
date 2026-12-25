@@ -18,10 +18,6 @@ from datetime import timedelta
 from decimal import Decimal
 from pathlib import Path
 
-#: Short delay before the startup update check so the window is fully drawn
-#: and the status bar shows "Ready" first (mirrors MusicSceneReleaser).
-_UPDATE_CHECK_DELAY_MS = 2000
-
 _PROJECT_ROOT = Path(__file__).resolve().parent.parent
 if str(_PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(_PROJECT_ROOT))
@@ -37,7 +33,6 @@ from app.application.use_cases.query import GetDashboardUseCase
 from app.application.use_cases.restore import RestoreValueUseCase
 from app.application.use_cases.settings import SettingsUseCase
 from app.application.use_cases.sync import ArchiveImportUseCase, SyncMissingLogfilesUseCase
-from app.application.use_cases.updates import ApplyUpdateUseCase, CheckForUpdatesUseCase
 from app.domain.entities import GasParameterInterval, LogCategory, LogLevel
 from app.infrastructure.clock import SystemClock
 from app.infrastructure.config.config_repository import YamlAppSettings
@@ -50,7 +45,7 @@ from app.infrastructure.persistence.sqlite_gas_parameter_repository import Sqlit
 from app.infrastructure.persistence.sqlite_meter_repository import SqliteMeterRepository
 from app.infrastructure.sources.http_logfile_client import HttpLogfileClient
 from app.infrastructure.theme.windows_theme import WindowsTheme
-from app.infrastructure.updating.update_adapter import GithubUpdateAdapter
+from app.infrastructure.updating.update_service import UpdateService
 from app.presentation.dashboard_controller import DashboardController
 from app.presentation.i18n import Translator
 from app.presentation.main_window import MainWindow
@@ -167,8 +162,6 @@ def seed_gas_parameters(params_repo, settings, meter_repo) -> None:
         )
 
 
-def build_update_service() -> GithubUpdateAdapter:
-    return GithubUpdateAdapter()
 def main() -> None:
     app = QApplication(sys.argv)
     app.setApplicationName("GasmeterDownloader")
@@ -202,8 +195,6 @@ def main() -> None:
     archiver = FileArchiver(Path(settings.get("paths.archive")))
     client = HttpLogfileClient(str(settings.get("device.ip", "192.168.10.65")))
     clock = SystemClock()
-    update_adapter = build_update_service()
-    update_adapter.clean_old_files()
     token_crypto = TokenCrypto(dirs["config"] / ".gasmeter_token_key")
     _migrate_legacy_token(settings, token_crypto, logger)
 
@@ -215,8 +206,6 @@ def main() -> None:
     restore_use_case = RestoreValueUseCase(meter_repo, logger)
     settings_use_case = SettingsUseCase(settings, logger, token_crypto)
     gas_params_use_case = GasParametersUseCase(params_repo, logger)
-    check_updates_use_case = CheckForUpdatesUseCase(update_adapter, settings, logger, token_crypto)
-    apply_update_use_case = ApplyUpdateUseCase(update_adapter, logger)
     query_use_case = GetDashboardUseCase(meter_repo, params_repo, settings, logger)
 
     tr = Translator(_resolve_language(str(settings.get("app.language", "auto"))))
@@ -243,8 +232,7 @@ def main() -> None:
         restore_use_case=restore_use_case,
         settings_use_case=settings_use_case,
         gas_parameters_use_case=gas_params_use_case,
-        check_updates_use_case=check_updates_use_case,
-        apply_update_use_case=apply_update_use_case,
+        update_service=UpdateService(),
     )
 
     window = MainWindow(services)
@@ -252,9 +240,6 @@ def main() -> None:
 
     if settings.get("device.auto_fetch_on_startup", False):
         QTimer.singleShot(0, window.trigger_startup_sync)
-    # update check shortly after the window is shown (MusicSceneReleaser pattern);
-    # works without a token because the repo is public.
-    QTimer.singleShot(_UPDATE_CHECK_DELAY_MS, window.trigger_startup_update_check)
 
     def _excepthook(exc_type, exc_value, exc_tb):
         logger.log(

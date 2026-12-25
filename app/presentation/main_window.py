@@ -26,6 +26,8 @@ from PyQt6.QtWidgets import (
     QWidget,
 )
 
+from github_updater.qt import AutoUpdater  # uses the Qt binding imported above
+
 from app.domain.entities import LogCategory, LogLevel, Source
 from app.presentation.charts import ChartsTab
 from app.presentation.compare import CompareTab
@@ -34,7 +36,7 @@ from app.presentation.manual_edit_dialog import ManualEditDialog
 from app.presentation.meter_table import MeterTableView
 from app.presentation.settings_dialog import SettingsDialog
 from app.presentation.table_model import MeterTableModel
-from app.presentation.workers import SyncWorker, UpdateCheckWorker
+from app.presentation.workers import SyncWorker
 
 _TABLE_PRESET_KEYS = (
     ("all", "table.filter_all"),
@@ -51,6 +53,7 @@ class MainWindow(QMainWindow):
         self._svc = services
         self._tr = services.tr
         self._logger = services.logger
+        self._sync_workers = 0  # running syncs and imports
 
         self.setWindowTitle(f"{self._tr.t('app.title')} v{self._svc.version}")
         self.resize(
@@ -83,6 +86,24 @@ class MainWindow(QMainWindow):
         # the charts tab already applied its own "this year" default in ``bind``.
         services.controller.apply_table_preset("first_today")
         self._logger.log(LogCategory.GUI, LogLevel.INFO, "Main window ready")
+
+        # Unattended updates: check, download, install and restart
+        self.updater = AutoUpdater(
+            services.update_service,
+            self,
+            is_busy=self._is_busy,
+            token=self._update_token,
+            language=lambda: self._tr.language,
+        )
+        self.updater.status_changed.connect(self.statusBar().showMessage)
+        self.updater.logged.connect(
+            lambda message: self._logger.log(LogCategory.UPDATE, LogLevel.INFO, message)
+        )
+        self.updater.start()
+
+    def _update_token(self) -> str:
+        """Optional GitHub token; the repository is public and works without."""
+        return self._svc.settings_use_case.get_all().get("update.token") or ""
 
     def closeEvent(self, event):  # noqa: N802
         """Persist window geometry for the next start."""
@@ -287,99 +308,20 @@ class MainWindow(QMainWindow):
         """Start the sync worker (used by the auto-fetch-on-startup option)."""
         self._start_sync(lambda: self._svc.sync_use_case.run())
 
-    def trigger_startup_update_check(self) -> None:
-        """Background update check when the app starts (never blocks the UI).
+    def _is_busy(self) -> bool:
+        """True while an update restart would interrupt a sync or import."""
+        return bool(self._sync_workers)
 
-        Runs on a worker thread; pending/errored checks surface in the log and
-        status bar only, an available update opens the regular update dialog.
-        """
-        self.statusBar().showMessage(self._tr.t("status.updating"))
-        worker = UpdateCheckWorker(self._svc.check_updates_use_case.run, self)
-        worker.finished_result.connect(self._on_startup_update_result)
-        worker.failed.connect(
-            lambda error: self._logger.log(
-                LogCategory.UPDATE, LogLevel.WARNING, f"Startup update check failed: {error}"
-            )
-        )
-        worker.start()
-
-    def _on_startup_update_result(self, result: dict) -> None:
-        self.statusBar().showMessage(self._tr.t("status.ready"))
-        if not result or result.get("error"):
-            reason = (result or {}).get("error", "unknown error")
-            self._logger.log(LogCategory.UPDATE, LogLevel.WARNING, f"Startup update check: {reason}")
-            return
-        if not result.get("has_update"):
-            self._logger.log(LogCategory.UPDATE, LogLevel.INFO, "Startup update check: up to date")
-            return
-        version = result.get("latest_version", "")
-        self._logger.log(LogCategory.UPDATE, LogLevel.INFO, f"Startup update check: update available ({version})")
-        reply = QMessageBox.question(
-            self,
-            self._tr.t("update.available_title"),
-            f"{self._tr.t('update.available_new', version=version)}\n"
-            f"{self._tr.t('update.available_current', version=self._svc.version)}\n\n"
-            f"{self._tr.t('update.download_ask')}",
-            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
-            QMessageBox.StandardButton.Yes,
-        )
-        if reply == QMessageBox.StandardButton.Yes:
-            self._start_update_download(result.get("download_url", ""))
-
-    def _start_update_download(self, url: str, token: str = "") -> None:
-        """Download and apply an update (same flow as the other two projects)."""
-        from PyQt6.QtCore import QCoreApplication
-        from PyQt6.QtWidgets import QApplication, QMessageBox, QProgressDialog
-
-        progress = QProgressDialog("Downloading update...", "Cancel", 0, 100, self)
-        progress.setWindowTitle("Updating")
-        progress.setCancelButton(None)
-        progress.setMinimumDuration(0)
-        progress.setValue(0)
-        progress.show()
-        QCoreApplication.processEvents()
-
-        def on_progress(downloaded: int, total: int) -> None:
-            if total > 0:
-                pct = int(downloaded * 100 / total)
-                progress.setValue(pct)
-                progress.setLabelText(f"Downloading update... {pct}%")
-                QCoreApplication.processEvents()
-
-        try:
-            applied = self._svc.apply_update_use_case.run(url, token, on_progress)
-        except Exception as exc:  # noqa: BLE001
-            progress.close()
-            QMessageBox.warning(
-                self,
-                "Update Failed",
-                f"Could not apply the update:\n\n{exc}\n\nYour current version is still intact.",
-            )
-            return
-        progress.setValue(100)
-        progress.close()
-
-        if applied:
-            QMessageBox.information(
-                self,
-                "Update Complete",
-                "Update installed successfully.\n\n"
-                "To complete the update, you need to open the app again.\n"
-                "Click OK to close the app.",
-            )
-            QApplication.quit()
-        else:
-            QMessageBox.warning(
-                self,
-                "Update Failed",
-                "Could not apply update. Please download manually from GitHub.",
-            )
+    def _on_sync_worker_done(self) -> None:
+        self._sync_workers -= 1
 
     def _start_sync(self, fn) -> None:
         self.statusBar().showMessage(self._tr.t("status.syncing"))
         worker = SyncWorker(fn, self)
         worker.finished_result.connect(self._on_sync_finished)
         worker.failed.connect(self._on_sync_failed)
+        worker.finished.connect(self._on_sync_worker_done)
+        self._sync_workers += 1
         worker.start()
 
     def _open_settings(self) -> None:

@@ -62,13 +62,13 @@ Previous Year" overlay that continues the current line with last year's usage).
   in SQLite, overlap-validated, and seeded on first run from the configured
   defaults (`11.342` kWh/m³, `0.9589`). Adding a new interval **automatically
   closes the previous one** (`valid_to` = day before) for a seamless transition.
-- **Updates** — checks GitHub Releases of `reserve85/Gasmeter-Downloader`,
-  downloads the `.exe` and applies it via the shared updater (Windows, frozen
-  builds only). The check runs in the background **automatically after every
-  program start** (the dialog only opens when an update is actually available;
-  otherwise the result goes to the log panel) and on demand via Settings. The
-  repository is **public**, so the check needs **no GitHub token**. Downloads
-  show a live progress bar, then the app exits so the new version takes over.
+- **Updates** — fully automatic (Windows, frozen builds only). The app checks
+  GitHub Releases of `reserve85/Gasmeter-Downloader` at program start and every
+  4 hours, downloads and verifies the new `.exe`, installs it and restarts by
+  itself. It never interrupts a running sync, an open dialog or active use; an
+  update that is still waiting is installed when the app is closed. A version
+  that does not start is rolled back. The repository is **public**, so the check
+  needs **no GitHub token**. Results go to the status bar and the log panel.
 
 ## Requirements
 
